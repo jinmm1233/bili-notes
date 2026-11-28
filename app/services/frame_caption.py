@@ -240,6 +240,11 @@ _VISION_CONCURRENCY = 4
 
 _DROP_KINDS = {"空镜", "人物"}
 
+# 同一页「到底有没有在变」的判据：相邻知识块的代表帧，pHash 汉明距离
+# 到这个数就算画面真的变了。手写板书 / 逐步推导会持续往上加内容，同一块板
+# 在不同知识块里该各留一张；PPT 停在一页时整帧几乎不动，距离远小于它。
+_PAGE_GROW_DIST = 6
+
 _PAGE_NOISE = " \t\r\n，。、：:；;·-—_()（）[]【】\"'“”‘’《》<>"
 
 
@@ -261,20 +266,21 @@ def prune(chunks: list[Chunk]) -> dict[str, int]:
     判据（都以模型对**画面内容**的判断为准）：
     1. useful=false → 删（纯人物、空镜、翻页糊帧）
     2. 模型判了但 info=0 → 删（它说这一帧没信息）
-    3. 同一 page_key → 只留信息量最高、要点最多的那一张
+    3. 同一 page_key，按「这一页在整段里到底有没有变」分流：
+       - 静止型（PPT 停留）→ 全片只留信息量最高、要点最多的那一张；
+       - 变化型（手写板书 / 逐步推导）→ 每个知识块各留一张本块最全的，
+         最多 _MAX_PER_PAGE 张。
 
-    第 3 条就是用户要的：「一个 PPT 页面出一张图，然后把这一页的内容说清楚」。
-    后面那张如果内容更全，前面的就可以不要（用户原话）。
-    板书也是同理 —— 一节课在同一块黑板上，最后那张写得最全，
-    前面那些被它涵盖，留着只是重复占版面。
+    为什么不能一律「一页一张」：手写板书 17 分钟写满一整块板，全片只留最后
+    那张，前面每一节都配不到图（实测 32 张入选 → 只剩 1 张）。
+    为什么也不能一律「每块一张」：PPT 一页停 2 分钟会横跨好几个知识块，
+    那样同一页会重复出现好几张 —— 这正是以前的问题。
+    所以先看这一页的变化幅度，再决定留几张。
 
     为什么不能靠 pHash：PPT 模板一模一样，pHash 分不出「同一页」，
     实测 245 张图会被聚成 21 组、其中一组 216 张 —— 整页课件全被当成同一页。
     判断同一页必须看画面**内容**（标题、正文、要点），这正是视觉模型擅长的。
-
-    为什么去重要跨块：同一页 PPT 停留 2 分钟会横跨好几个知识块，
-    只在块内去重的话，同一页在每个块里各留一张 —— 这就是「一个 PPT 页面
-    出来好几张图」的由来。
+    pHash 只用在这里做「这一页有没有变」的辅助判断，不负责认出是不是同一页。
 
     后面知识点没图怎么办：剪枝后会把锚点全部重挂到幸存的那张上
     （_reattach_anchors），所以内容一条都不丢，只是共用一张图。
@@ -308,7 +314,42 @@ def prune(chunks: list[Chunk]) -> dict[str, int]:
             candidates,
             key=lambda f: (f.info_level, len(f.screen_points or []), f.ts))
 
+    # ---- 第 1.5 遍：块内每页先各选一张「本块最全」的代表 ----
+    # 手写板书 / 逐步推导：同一块黑板在不同知识块里内容是不一样的，
+    # 全片只留最后那张，前面几节就全没图了。先拿到每块的代表帧，
+    # 再判断这一页到底「一直在变」还是「停着不动」。
+    chunk_page_best: list[dict[str, Frame]] = []
     for chunk in chunks:
+        best: dict[str, Frame] = {}
+        for frame in chunk.frames:
+            if not frame.judged:
+                continue
+            key = _page_norm(frame.page_key)
+            if not key:
+                continue
+            cur = best.get(key)
+            if cur is None or (frame.info_level, len(frame.screen_points or []), frame.ts) >= (
+                    cur.info_level, len(cur.screen_points or []), cur.ts):
+                best[key] = frame
+        chunk_page_best.append(best)
+
+    # 这一页是在「往上写」还是「停着」：看各块代表帧之间画面有没有真的变化。
+    #   - 变化明显，或信息量涨了 → 变化型：每块各留一张过程图
+    #   - 几乎没变                 → 静止型：仍按原来的「全片只留最全一张」
+    growing: dict[str, bool] = {}
+    for key in page_frames:
+        reps = [(ci, b[key]) for ci, b in enumerate(chunk_page_best) if key in b]
+        if len(reps) <= 1:
+            growing[key] = False
+            continue
+        max_dist = 0
+        for i in range(len(reps) - 1):
+            max_dist = max(
+                max_dist, _frames_mod._hamming(reps[i][1].phash, reps[i + 1][1].phash))
+        span = max(f.info_level for _, f in reps) - min(f.info_level for _, f in reps)
+        growing[key] = max_dist >= _PAGE_GROW_DIST or span >= 2
+
+    for ci, chunk in enumerate(chunks):
         if not chunk.frames:
             continue
         if not any(f.judged for f in chunk.frames):
@@ -337,11 +378,17 @@ def prune(chunks: list[Chunk]) -> dict[str, int]:
                 continue
             key = _page_norm(frame.page_key)
             if key:
-                best = best_by_page.get(key)
-                if best is not None and best is not frame:
-                    # 同一页的另一张内容更全 → 这张可以不要了
-                    dropped_dup += 1
-                    continue
+                if growing.get(key):
+                    # 这一页在往上写：本块的这张就代表这一节的书写状态。
+                    if frame is not chunk_page_best[ci].get(key):
+                        dropped_dup += 1
+                        continue
+                else:
+                    best = best_by_page.get(key)
+                    if best is not None and best is not frame:
+                        # 静止页的另一张内容更全 → 这张可以不要了
+                        dropped_dup += 1
+                        continue
             keep.append(frame)
 
         keep.sort(key=lambda f: f.ts)
@@ -349,17 +396,25 @@ def prune(chunks: list[Chunk]) -> dict[str, int]:
         # 都是同一页的重复帧），至少要留一张，否则那一节完全没画面。
         # 留的是**那一页最全的那张**（可能不在本块），而不是把刚剔掉的重复帧放回去。
         if not keep:
-            fallback = None
-            for f in chunk.frames:
-                key = _page_norm(f.page_key)
-                if key and key in best_by_page:
-                    cand = best_by_page[key]
-                    if fallback is None or (cand.info_level, cand.ts) > (fallback.info_level, fallback.ts):
-                        fallback = cand
-            if fallback is None:
-                fallback = max(chunk.frames,
-                               key=lambda f: (f.info_level, f.sharpness, f.ts))
-            keep = [fallback]
+            # 变化型页面：本块的代表帧就是这一节的书写状态，别去借别处的图
+            # （借来的那张可能写的是别的进度，图上内容对不上这一节）。
+            own = [f for f in chunk.frames
+                   if growing.get(_page_norm(f.page_key))
+                   and f is chunk_page_best[ci].get(_page_norm(f.page_key))]
+            if own:
+                keep = [max(own, key=lambda f: (f.info_level, f.sharpness, f.ts))]
+            else:
+                fallback = None
+                for f in chunk.frames:
+                    key = _page_norm(f.page_key)
+                    if key and key in best_by_page:
+                        cand = best_by_page[key]
+                        if fallback is None or (cand.info_level, cand.ts) > (fallback.info_level, fallback.ts):
+                            fallback = cand
+                if fallback is None:
+                    fallback = max(chunk.frames,
+                                   key=lambda f: (f.info_level, f.sharpness, f.ts))
+                keep = [fallback]
             log.info("整块无可用画面，保留最全的一张（%s）", fmt_ts(keep[0].ts))
         chunk.frames = keep
         reattached += _reattach_anchors(chunk, keep, page_by_path, page_by_ts)
