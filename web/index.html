@@ -19,7 +19,7 @@
   }catch(e){ document.documentElement.setAttribute('data-theme','aurora'); }
 })();
 </script>
-<link rel="stylesheet" href="/static/app.css?v=20261130a">
+<link rel="stylesheet" href="/static/app.css?v=20261130d">
 <!-- 数学公式（矩阵/行列式/分式）用 KaTeX 渲染，资源随包分发，离线可用 -->
 <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
 </head>
@@ -927,6 +927,13 @@
   <button class="hl-act danger" data-act="del">删除</button>
 </div>
 
+<!-- 复制图片后浮在底部：提示点哪儿粘，并留一个「贴到文末」的兜底 -->
+<div class="hl-bar paste-bar" id="pasteBar" hidden>
+  <span class="paste-tip">已复制｜点正文里任意位置粘贴</span>
+  <button class="hl-act" data-act="end">贴到末尾</button>
+  <button class="hl-act" data-act="cancel">取消</button>
+</div>
+
 <!-- 合集选集：看清楚一共多少集，按序号挑着做 -->
 <dialog class="dlg pick-dlg" id="pickDlg">
   <h3 id="pickTitle">合集选集</h3>
@@ -1092,6 +1099,6 @@
 </dialog>
 
 <script src="/static/vendor/katex/katex.min.js"></script>
-<script src="/static/app.js?v=20261130a"></script>
+<script src="/static/app.js?v=20261130e"></script>
 </body>
 </html>

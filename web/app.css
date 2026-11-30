@@ -769,6 +769,25 @@ html[data-theme="tech"] .btn.danger-solid{color:#2a0d0d}
   outline:2px solid var(--brand);box-shadow:0 0 0 4px var(--brand-soft);
 }
 .img-bar .hl-act{font-size:12.5px;padding:6px 9px}
+
+/* 复制后进入「选位置」状态：标题和图片都能点，光标和描边都提示可放。
+   位置要避开底部 toast（bottom:34 + 高度约 38），否则按钮被盖住。
+   居中不用 translateX：入场动画也在动 transform，两者会打架（手机上一度整个偏出屏幕）。 */
+.paste-bar{
+  left:0;right:0;bottom:86px;margin:0 auto;width:max-content;max-width:92vw;z-index:80;
+  align-items:center;padding:5px 6px 5px 12px;
+}
+.paste-bar .paste-tip{color:#fff;font-size:12.5px;opacity:.78;white-space:nowrap;padding-right:2px}
+.paste-bar[hidden]{display:none}
+.markdown.pasting h1,.markdown.pasting h2,.markdown.pasting h3,
+.markdown.pasting h4,.markdown.pasting h5,.markdown.pasting h6,
+.markdown.pasting img[data-img]{cursor:copy;border-radius:5px}
+.markdown.pasting h1:hover,.markdown.pasting h2:hover,.markdown.pasting h3:hover,
+.markdown.pasting h4:hover,.markdown.pasting h5:hover,.markdown.pasting h6:hover{
+  outline:2px dashed var(--brand);outline-offset:4px;
+}
+.markdown.pasting img[data-img]:hover{outline-color:var(--brand)}
+@media print{ .paste-bar{display:none!important} }
 /* 高亮底色沿用已有的 .markdown mark.hl 规则（浅色黄、科技主题青），
    用户框选的和模型写的 ==重点== 长得一样，不必重复定义。 */
 .markdown mark.hl[data-hl]{cursor:pointer}   /* 自己标的可以点开取消，给个手型 */

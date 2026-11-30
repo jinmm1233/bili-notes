@@ -965,9 +965,32 @@ function hasLecture() {
   return !!(currentNote && currentNote.lecture && currentNote.lecture.trim());
 }
 
-/* 笔记 / 讲义两个标签页共用一块阅读区：讲义是独立文件，切换时重新渲染即可 */
-function renderReaderTab() {
+/* 重渲染后把位置还原。
+
+   坑：图片是懒加载的，innerHTML 换完的瞬间所有 <img> 高度都是 0，
+   整页比原来矮一大截，此刻写 scrollTop 会被浏览器夹到「当前最大可滚值」，
+   于是看着像跳到了正文中段。要等图片解码完、高度撑起来再落位。
+   focus 给了序号就滚到那张图（粘贴后需要让人看见贴到哪儿了）。 */
+async function imgSettleScroll(top, focus) {
+  const imgs = [...$('readerBody').querySelectorAll('img')];
+  if (imgs.length) {
+    imgs.forEach((im) => { im.loading = 'eager'; });   // 懒加载的不会开始解码，先催一下
+    await Promise.all(imgs.map((im) => (im.decode ? im.decode().catch(() => {}) : Promise.resolve())));
+  }
+  if (typeof focus === 'number' && focus >= 0) {
+    const el = $('readerBody').querySelector(`img[data-img="${focus}"]`);
+    if (el) { el.scrollIntoView({ block: 'center', behavior: 'smooth' }); return; }
+  }
+  if (typeof top === 'number') $('reader').scrollTop = top;
+}
+
+/* 笔记 / 讲义两个标签页共用一块阅读区：讲义是独立文件，切换时重新渲染即可。
+   keep：图片编辑每次操作都会重渲染，默认把滚动条归零会让人丢失位置；
+   focus：贴图/换位后要停在哪张图那儿。 */
+function renderReaderTab(opts) {
   if (!currentNote) return;
+  const o = opts === true ? { keep: true } : (opts || {});
+  const keepTop = o.keep ? $('reader').scrollTop : 0;
   document.querySelectorAll('.reader-tab').forEach((t) => {
     const isLecture = t.dataset.tab === 'lecture';
     t.classList.toggle('active', t.dataset.tab === readerTab);
@@ -1005,7 +1028,8 @@ function renderReaderTab() {
       applyHighlights($('readerBody'));
     }
   }
-  $('reader').scrollTop = 0;
+  $('reader').scrollTop = keepTop;
+  if (o.keep) imgSettleScroll(keepTop, o.focus);
 }
 
 async function makeLecture() {
@@ -1280,11 +1304,13 @@ async function hlRemoveCurrent() {
 /* ==================== 图片编辑 ====================
    只动 notes.md 里的图片行，不碰文字：
    - 上移 / 下移：图片连同紧跟的时间码整块与相邻块换位；
-   - 复制：再引用一次同一张图（不复制文件，assets 不会翻倍）；
+   - 复制：把这张图（连同时间码）放进剪贴板，再点正文里的标题或另一张图就贴过去；
+           不复制文件，assets 不会翻倍；
    - 删除：只删正文里的引用，图片文件留在 assets，随时能加回来。
    每次操作立即保存，后端写盘前会留一份旧稿（同一分钟只留一份）。 */
 let imgEditMode = false;
 let imgPicked = -1;      // 当前选中的是第几张本地图（按正文出现顺序）
+let imgClip = null;      // 剪贴板：{ blocks: [...], src: 'assets/x.jpg' }
 
 function imgToggle() {
   imgEditMode = !imgEditMode;
@@ -1293,7 +1319,8 @@ function imgToggle() {
   $('btnImgEdit').textContent = imgEditMode ? '完成编辑' : '编辑图片';
   $('imgBar').hidden = true;
   imgPicked = -1;
-  if (imgEditMode) toast('点正文里的图片：可上移、下移、复制或删除');
+  imgExitPaste();
+  if (imgEditMode) toast('点图片：上移 / 下移 / 复制 / 删除');
 }
 
 function imgShowBar(img, idx) {
@@ -1342,6 +1369,9 @@ function imgUnitEnd(blocks, bi) {
   return blocks[bi + 1] && /^<sub>/.test(blocks[bi + 1].trim()) ? bi + 1 : bi;
 }
 
+/* 标题是分节边界：图片不该跨过去，否则看上去像「跳到别的地方」 */
+const IMG_HEADING = /^#{1,6}\s/;
+
 function imgMove(md, idx, dir) {
   const parts = imgSplit(md);
   const bi = imgFindBlock(parts.blocks, idx);
@@ -1351,10 +1381,12 @@ function imgMove(md, idx, dir) {
     if (bi === 0) return null;
     let prev = bi - 1;
     if (/^<sub>/.test(parts.blocks[prev].trim()) && prev > 0) prev -= 1;
+    if (IMG_HEADING.test(parts.blocks[prev].trim())) return null;   // 本节开头，停
     const unit = parts.blocks.splice(bi, end - bi + 1);
     parts.blocks.splice(prev, 0, ...unit);
   } else {
     if (end >= parts.blocks.length - 1) return null;
+    if (IMG_HEADING.test(parts.blocks[end + 1].trim())) return null;  // 本节末尾，停
     let nextEnd = end + 1;
     if (parts.blocks[nextEnd + 1] && /^<sub>/.test(parts.blocks[nextEnd + 1].trim())) nextEnd += 1;
     const next = parts.blocks.splice(end + 1, nextEnd - end);
@@ -1363,14 +1395,147 @@ function imgMove(md, idx, dir) {
   return imgJoin(parts);
 }
 
-function imgCopy(md, idx) {
+/* 取出「图片 + 紧跟的时间码」这一整块，作为剪贴板内容 */
+function imgUnitOf(md, idx) {
   const parts = imgSplit(md);
   const bi = imgFindBlock(parts.blocks, idx);
   if (bi < 0) return null;
   const end = imgUnitEnd(parts.blocks, bi);
-  const unit = parts.blocks.slice(bi, end + 1);
-  parts.blocks.splice(end + 1, 0, ...unit);
+  const src = (parts.blocks[bi].match(/!\[[^\]]*\]\(([^)\s]+)\)/) || [])[1] || '';
+  return { blocks: parts.blocks.slice(bi, end + 1), src };
+}
+
+/* 插到第 at 块之前（at = blocks.length 就是末尾） */
+function imgPasteAt(md, at) {
+  if (!imgClip) return null;
+  const parts = imgSplit(md);
+  const pos = Math.max(0, Math.min(at, parts.blocks.length));
+  parts.blocks.splice(pos, 0, ...imgClip.blocks);
   return imgJoin(parts);
+}
+
+/* 贴进去以后，这张图在正文里是第几张（用于滚到它那儿） */
+function imgCountBefore(md, at) {
+  const parts = imgSplit(md);
+  let n = 0;
+  for (let i = 0; i < Math.min(at, parts.blocks.length); i += 1) {
+    const hits = parts.blocks[i].match(/!\[[^\]]*\]\((?!https?:|data:|\/)[^)]+\)/g);
+    if (hits) n += hits.length;
+  }
+  return n;
+}
+
+/* 正文真正的结尾：跳过「---」分隔线和「由 BiliNotes 生成于…」署名，
+   贴到末尾时别把图塞到页脚后面 */
+function imgEndAt(md) {
+  const parts = imgSplit(md);
+  let i = parts.blocks.length;
+  while (i > 0) {
+    const b = parts.blocks[i - 1].trim();
+    if (b === '---' || /^\*(由 BiliNotes|.*生成于|本笔记由)/.test(b)) { i -= 1; continue; }
+    break;
+  }
+  return i;
+}
+
+/* 某一节的结尾：下一个标题所在块，没有下一个标题就是全文末尾（不含页脚） */
+function imgSectionEnd(md, h) {
+  const parts = imgSplit(md);
+  for (let i = h + 1; i < parts.blocks.length; i += 1) {
+    if (IMG_HEADING.test(parts.blocks[i].trim())) return i;
+  }
+  return imgEndAt(md);
+}
+
+function imgNormText(s) {
+  return String(s || '').replace(/[*_`~]/g, '').replace(/\s+/g, '');
+}
+
+/* 标题文字 → Markdown 里的块号。标题短且唯一，精确匹配足够；
+   实在对不上就退一步用前缀匹配，避免整篇都贴不了。 */
+function imgHeadingBlock(md, text) {
+  const want = imgNormText(text);
+  if (!want) return -1;
+  const parts = imgSplit(md);
+  let fuzzy = -1;
+  for (let i = 0; i < parts.blocks.length; i += 1) {
+    const b = parts.blocks[i].trim();
+    if (!IMG_HEADING.test(b)) continue;
+    const hit = imgNormText(b.replace(/^#{1,6}\s*/, ''));
+    if (hit === want) return i;
+    if (fuzzy < 0 && hit && (hit.startsWith(want) || want.startsWith(hit))) fuzzy = i;
+  }
+  return fuzzy;
+}
+
+/* 从点到的元素往上找最近的一个标题（标题是节的起点） */
+function imgNearestHeading(el) {
+  const root = $('readerBody');
+  let node = el;
+  while (node && node !== root) {
+    let sib = node.previousElementSibling;
+    while (sib) {
+      if (/^H[1-6]$/.test(sib.tagName)) return sib;
+      const inner = sib.querySelectorAll ? sib.querySelectorAll('h1,h2,h3,h4,h5,h6') : [];
+      if (inner.length) return inner[inner.length - 1];
+      sib = sib.previousElementSibling;
+    }
+    node = node.parentElement;
+  }
+  return null;
+}
+
+function imgEnterPaste() {
+  if (!imgClip) return;
+  // 选中的描边要撤掉：此刻它已经变成"待贴的那张"，再亮着会让人以为还是选中态
+  document.querySelectorAll('#readerBody img.picked')
+    .forEach((n) => n.classList.remove('picked'));
+  $('readerBody').classList.add('pasting');
+  $('pasteBar').hidden = false;
+}
+
+function imgExitPaste() {
+  imgClip = null;
+  $('readerBody').classList.remove('pasting');
+  const bar = $('pasteBar');
+  if (bar) bar.hidden = true;
+}
+
+/* 粘贴：点图片 → 贴到那张后面；点别处 → 贴到所在这一节的末尾 */
+async function imgDoPaste(target) {
+  if (!currentNote || !imgClip) return;
+  const md = currentNote.markdown || '';
+  let at = -1;
+  const img = target.closest ? target.closest('img[data-img]') : null;
+  if (img) {
+    const parts = imgSplit(md);
+    const bi = imgFindBlock(parts.blocks, Number(img.dataset.img));
+    if (bi >= 0) at = imgUnitEnd(parts.blocks, bi) + 1;
+  } else {
+    const head = imgNearestHeading(target);
+    if (head) {
+      const hi = imgHeadingBlock(md, head.textContent || '');
+      if (hi >= 0) at = imgSectionEnd(md, hi);
+    }
+  }
+  if (at < 0) {
+    toast('这里定位不到，点正文里的标题或图片试试', true);
+    return;
+  }
+  at = Math.min(at, imgEndAt(md));          // 别贴到页脚署名后面
+  const focus = imgCountBefore(md, at);     // 贴完这张图是第几张
+  const next = imgPasteAt(md, at);
+  imgExitPaste();
+  await imgApply(next, focus);
+}
+
+function imgCopy(md, idx) {
+  const unit = imgUnitOf(md, idx);
+  if (!unit) { toast('这张图定位不到，换一张试试', true); return; }
+  imgClip = unit;
+  $('imgBar').hidden = true;
+  imgEnterPaste();
+  // 不再弹 toast：底部那条提示本身就是反馈，两个浮层叠在一起会互相盖住
 }
 
 function imgDelete(md, idx) {
@@ -1382,8 +1547,8 @@ function imgDelete(md, idx) {
   return imgJoin(parts);
 }
 
-async function imgApply(next) {
-  if (!next) { toast('已经到头了', true); return; }
+async function imgApply(next, focusImg) {
+  if (!next) { toast('已经到本节开头或结尾了（不跨标题）', true); return; }
   try {
     await api(`/api/library/${encodeURIComponent(currentNoteId)}/content`, {
       method: 'PUT',
@@ -1392,8 +1557,8 @@ async function imgApply(next) {
     currentNote.markdown = next;
     $('imgBar').hidden = true;
     imgPicked = -1;
-    renderReaderTab();                 // 重新渲染，顺带把高亮重新贴上
-    $('readerBody').classList.toggle('img-edit', imgEditMode);
+    // 停在原来的位置；贴完图（focusImg）则滚到那张新图上
+    renderReaderTab({ keep: true, focus: focusImg });
     toast('已保存');
   } catch (e) {
     toast(e.message, true);
@@ -4601,11 +4766,33 @@ function bindEvents() {
     const act = btn.dataset.act;
     if (act === 'up') imgApply(imgMove(md, imgPicked, -1));
     else if (act === 'down') imgApply(imgMove(md, imgPicked, 1));
-    else if (act === 'copy') imgApply(imgCopy(md, imgPicked));
+    else if (act === 'copy') imgCopy(md, imgPicked);
     else if (act === 'del') imgApply(imgDelete(md, imgPicked));
+  });
+  // 粘贴条：贴到末尾 / 取消
+  $('pasteBar').addEventListener('mousedown', (e) => e.preventDefault());
+  $('pasteBar').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-act]');
+    if (!btn) return;
+    if (btn.dataset.act === 'cancel') { imgExitPaste(); toast('已取消复制'); return; }
+    if (btn.dataset.act === 'end' && currentNote && imgClip) {
+      const md = currentNote.markdown || '';
+      const at = imgEndAt(md);
+      const focus = imgCountBefore(md, at);
+      const next = imgPasteAt(md, at);
+      imgExitPaste();
+      imgApply(next, focus);
+    }
   });
   $('readerBody').addEventListener('click', (e) => {
     if (!imgEditMode) return;
+    // 剪贴板里还有图：这一下是「选位置粘贴」，不再当选中图片处理
+    if (imgClip) {
+      e.preventDefault();
+      e.stopPropagation();
+      imgDoPaste(e.target);
+      return;
+    }
     const img = e.target.closest && e.target.closest('img[data-img]');
     if (!img) return;
     e.preventDefault();
@@ -4617,7 +4804,7 @@ function bindEvents() {
   document.addEventListener('mouseup', () => setTimeout(hlAfterSelect, 0));
   document.addEventListener('touchend', () => setTimeout(hlAfterSelect, 120));
   document.addEventListener('keyup', (e) => {
-    if (e.key === 'Escape') { hlHideUI(); return; }
+    if (e.key === 'Escape') { hlHideUI(); imgExitPaste(); return; }
     hlAfterSelect();          // 用 Shift+方向键选字时也要能标
   });
   document.addEventListener('mousedown', (e) => {
