@@ -975,6 +975,14 @@ function renderReaderTab() {
   });
   const wantLecture = readerTab === 'lecture';
   $('btnMakeLecture').hidden = !(wantLecture && !hasLecture());
+  // 讲义是另一个文件，图片编辑只对笔记正文开放
+  $('btnImgEdit').hidden = wantLecture;
+  if (wantLecture && imgEditMode) {
+    imgEditMode = false;
+    $('btnImgEdit').textContent = '编辑图片';
+    $('btnImgEdit').classList.remove('active');
+    $('imgBar').hidden = true;
+  }
 
   if (wantLecture && !hasLecture()) {
     $('readerBody').innerHTML = `
@@ -990,6 +998,7 @@ function renderReaderTab() {
   } else {
     $('readerBody').innerHTML = renderMarkdown(
       wantLecture ? currentNote.lecture : currentNote.markdown, currentNoteId);
+    $('readerBody').classList.toggle('img-edit', imgEditMode && !wantLecture);
     // 生词链接只在笔记正文里有意义（讲义的正文走同一套渲染，但没有词表数据）
     if (!wantLecture) {
       bindWordLinks($('readerBody'));
@@ -1182,6 +1191,8 @@ function hlPlace(el, rect) {
   left = Math.max(8, Math.min(left, window.innerWidth - w - 8));
   let top = rect.top - h - 8;
   if (top < 8) top = rect.bottom + 8;
+  // 目标特别高、或本身不在视口里时，别把浮层顶到屏幕外（图片编辑会用到）
+  top = Math.max(8, Math.min(top, window.innerHeight - h - 8));
   el.style.left = `${Math.round(left)}px`;
   el.style.top = `${Math.round(top)}px`;
 }
@@ -1264,6 +1275,129 @@ async function hlRemoveCurrent() {
   hlUnwrap($('readerBody'), id);
   hlHideUI();
   toast('已取消标记');
+}
+
+/* ==================== 图片编辑 ====================
+   只动 notes.md 里的图片行，不碰文字：
+   - 上移 / 下移：图片连同紧跟的时间码整块与相邻块换位；
+   - 复制：再引用一次同一张图（不复制文件，assets 不会翻倍）；
+   - 删除：只删正文里的引用，图片文件留在 assets，随时能加回来。
+   每次操作立即保存，后端写盘前会留一份旧稿（同一分钟只留一份）。 */
+let imgEditMode = false;
+let imgPicked = -1;      // 当前选中的是第几张本地图（按正文出现顺序）
+
+function imgToggle() {
+  imgEditMode = !imgEditMode;
+  $('readerBody').classList.toggle('img-edit', imgEditMode);
+  $('btnImgEdit').classList.toggle('active', imgEditMode);
+  $('btnImgEdit').textContent = imgEditMode ? '完成编辑' : '编辑图片';
+  $('imgBar').hidden = true;
+  imgPicked = -1;
+  if (imgEditMode) toast('点正文里的图片：可上移、下移、复制或删除');
+}
+
+function imgShowBar(img, idx) {
+  imgPicked = idx;
+  document.querySelectorAll('#readerBody img.picked')
+    .forEach((n) => n.classList.remove('picked'));
+  img.classList.add('picked');
+  hlPlace($('imgBar'), img.getBoundingClientRect());
+}
+
+/* 把正文切成「块」（空行分隔）；代码块先抽成占位符，避免里面的空行被切开。
+   frontmatter 单独拎出来，图片永远挪不到它上面。 */
+function imgSplit(md) {
+  const store = [];
+  const text = String(md || '').replace(/```[\s\S]*?```/g, (m) => {
+    store.push(m);
+    return `\u0000F${store.length - 1}\u0000`;
+  });
+  const fm = text.match(/^---\n[\s\S]*?\n---\n/);
+  const head = fm ? fm[0] : '';
+  const body = fm ? text.slice(head.length) : text;
+  // 空块（连续空行、正文首尾的空行）要剔掉：留着的话「上一个块」会是空串，
+  // 交换完看上去毫无变化。
+  return { head, blocks: body.split(/\n{2,}/).filter((b) => b.trim() !== ''), store };
+}
+
+function imgJoin(parts) {
+  const out = parts.head + parts.blocks.join('\n\n');
+  return out.replace(/\u0000F(\d+)\u0000/g, (_m, i) => parts.store[Number(i)]);
+}
+
+/* 第 idx 张本地图落在哪个块（同一块里可能有多张图） */
+function imgFindBlock(blocks, idx) {
+  let n = 0;
+  for (let i = 0; i < blocks.length; i += 1) {
+    const hits = blocks[i].match(/!\[[^\]]*\]\((?!https?:|data:|\/)[^)]+\)/g);
+    if (!hits) continue;
+    if (n + hits.length > idx) return i;
+    n += hits.length;
+  }
+  return -1;
+}
+
+/* 图片块 + 紧跟的 <sub> 时间码算一个整体，移动时不能拆开 */
+function imgUnitEnd(blocks, bi) {
+  return blocks[bi + 1] && /^<sub>/.test(blocks[bi + 1].trim()) ? bi + 1 : bi;
+}
+
+function imgMove(md, idx, dir) {
+  const parts = imgSplit(md);
+  const bi = imgFindBlock(parts.blocks, idx);
+  if (bi < 0) return null;
+  const end = imgUnitEnd(parts.blocks, bi);
+  if (dir < 0) {
+    if (bi === 0) return null;
+    let prev = bi - 1;
+    if (/^<sub>/.test(parts.blocks[prev].trim()) && prev > 0) prev -= 1;
+    const unit = parts.blocks.splice(bi, end - bi + 1);
+    parts.blocks.splice(prev, 0, ...unit);
+  } else {
+    if (end >= parts.blocks.length - 1) return null;
+    let nextEnd = end + 1;
+    if (parts.blocks[nextEnd + 1] && /^<sub>/.test(parts.blocks[nextEnd + 1].trim())) nextEnd += 1;
+    const next = parts.blocks.splice(end + 1, nextEnd - end);
+    parts.blocks.splice(bi, 0, ...next);
+  }
+  return imgJoin(parts);
+}
+
+function imgCopy(md, idx) {
+  const parts = imgSplit(md);
+  const bi = imgFindBlock(parts.blocks, idx);
+  if (bi < 0) return null;
+  const end = imgUnitEnd(parts.blocks, bi);
+  const unit = parts.blocks.slice(bi, end + 1);
+  parts.blocks.splice(end + 1, 0, ...unit);
+  return imgJoin(parts);
+}
+
+function imgDelete(md, idx) {
+  const parts = imgSplit(md);
+  const bi = imgFindBlock(parts.blocks, idx);
+  if (bi < 0) return null;
+  const end = imgUnitEnd(parts.blocks, bi);
+  parts.blocks.splice(bi, end - bi + 1);
+  return imgJoin(parts);
+}
+
+async function imgApply(next) {
+  if (!next) { toast('已经到头了', true); return; }
+  try {
+    await api(`/api/library/${encodeURIComponent(currentNoteId)}/content`, {
+      method: 'PUT',
+      body: JSON.stringify({ markdown: next }),
+    });
+    currentNote.markdown = next;
+    $('imgBar').hidden = true;
+    imgPicked = -1;
+    renderReaderTab();                 // 重新渲染，顺带把高亮重新贴上
+    $('readerBody').classList.toggle('img-edit', imgEditMode);
+    toast('已保存');
+  } catch (e) {
+    toast(e.message, true);
+  }
 }
 
 /* ==================== 概念索引 ====================
@@ -3273,10 +3407,13 @@ function renderMarkdown(md, noteId) {
     return `\u0000${hold.length - 1}\u0000`;
   });
 
-  // 4. 图片 / 链接
+  // 4. 图片 / 链接。本地图带上原始路径和序号——编辑态靠它定位到 Markdown 的哪一块
+  let imgSeq = 0;
   text = text.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_m, alt, src) => {
-    const url = /^(https?:|data:|\/)/.test(src) ? src : base + src;
-    return `<img alt="${alt}" src="${url}" loading="lazy">`;
+    const local = !/^(https?:|data:|\/)/.test(src);
+    const url = local ? base + src : src;
+    const mark = local ? ` data-img="${imgSeq++}" data-src="${esc(src)}"` : '';
+    return `<img alt="${alt}" src="${url}"${mark} loading="lazy">`;
   });
   // 4. 链接。除 http(s) 和站内路径外，还要认 #锚点（生词跳转用），
   //    锚点不加 target=_blank，否则会新开一个空白页。
@@ -4453,6 +4590,28 @@ function bindEvents() {
   $('btnMoveNew').onclick = () => newCollectionInMove().catch((e) => toast(e.message, true));
 
   $('readerBack').onclick = () => { $('reader').hidden = true; };
+
+  // 编辑图片：点图选中，工具条上移 / 下移 / 复制 / 删除，每次操作立即保存
+  $('btnImgEdit').onclick = imgToggle;
+  $('imgBar').addEventListener('mousedown', (e) => e.preventDefault());
+  $('imgBar').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-act]');
+    if (!btn || imgPicked < 0 || !currentNote) return;
+    const md = currentNote.markdown || '';
+    const act = btn.dataset.act;
+    if (act === 'up') imgApply(imgMove(md, imgPicked, -1));
+    else if (act === 'down') imgApply(imgMove(md, imgPicked, 1));
+    else if (act === 'copy') imgApply(imgCopy(md, imgPicked));
+    else if (act === 'del') imgApply(imgDelete(md, imgPicked));
+  });
+  $('readerBody').addEventListener('click', (e) => {
+    if (!imgEditMode) return;
+    const img = e.target.closest && e.target.closest('img[data-img]');
+    if (!img) return;
+    e.preventDefault();
+    e.stopPropagation();
+    imgShowBar(img, Number(img.dataset.img));
+  }, true);
 
   // 标重点：鼠标 / 手指选完字浮出工具条；点空白、滚动、Esc 都收起
   document.addEventListener('mouseup', () => setTimeout(hlAfterSelect, 0));

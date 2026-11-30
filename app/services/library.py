@@ -588,6 +588,84 @@ def _note_folder(settings: Settings, note_id: str) -> Path:
     return folder
 
 
+EDITED_KEY = "edited_at"
+_NOTE_BACKUPS = 5
+
+
+def is_edited(text: str) -> bool:
+    """这篇笔记被用户手改过吗（frontmatter 里有 edited_at）。"""
+    return bool(_parse_frontmatter(text).get(EDITED_KEY))
+
+
+def backup_note_file(md_path: Path, limit: int = _NOTE_BACKUPS) -> Path | None:
+    """把当前 notes.md 留一份旧稿。返回备份路径，失败返回 None。
+
+    备份名精确到分钟：连续点几下「上移」不会刷出十几份，同一分钟内只留
+    第一份；跨分钟才算新版本。只保留最近 limit 份，不会无限堆。
+    """
+    try:
+        if not md_path.is_file() or md_path.stat().st_size == 0:
+            return None
+        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M")
+        target = md_path.with_name(f"notes.bak-{stamp}.md")
+        if not target.exists():
+            shutil.copy2(md_path, target)
+        olds = sorted(md_path.parent.glob("notes.bak-*.md"))
+        for old in olds[:-limit]:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+        return target
+    except OSError as exc:
+        log.warning("备份笔记失败：%s", exc)
+        return None
+
+
+def _fm_upsert(text: str, extra: dict[str, str]) -> str:
+    """在 frontmatter 里写入/更新字段；没有 frontmatter 就补一段。"""
+    match = _FM_RE.match(text)
+    if not match:
+        head = "".join(f'{k}: "{v}"\n' for k, v in extra.items())
+        return f"---\n{head}---\n\n{text.lstrip()}"
+    lines = match.group(1).split("\n")
+    for key, value in extra.items():
+        for i, line in enumerate(lines):
+            if line.partition(":")[0].strip() == key:
+                lines[i] = f'{key}: "{value}"'
+                break
+        else:
+            lines.append(f'{key}: "{value}"')
+    return text[:match.start(1)] + "\n".join(lines) + text[match.end(1):]
+
+
+def save_note_content(settings: Settings, note_id: str, markdown: str) -> dict[str, Any]:
+    """保存用户手改后的正文（只动 notes.md）。
+
+    - 写之前先备份当前版本，误删也能找回；
+    - frontmatter 记 edited_at，下次重新生成时 exporter 会据此先留档再覆盖；
+    - assets / meta.json / highlights.json 一概不动。
+    """
+    folder = _note_folder(settings, note_id)
+    md = folder / "notes.md"
+    if not md.is_file():
+        raise FileNotFoundError(note_id)
+
+    text = (markdown or "").replace("\r\n", "\n").strip("\n")
+    if not text.strip():
+        raise ValueError("正文不能为空")
+    if len(text) > 4_000_000:
+        raise ValueError("正文过大，没有保存")
+
+    backup = backup_note_file(md)
+    stamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+    new_text = _fm_upsert(text, {EDITED_KEY: stamp})
+    tmp = md.with_name("notes.md.tmp")
+    tmp.write_text(new_text + "\n", encoding="utf-8", newline="\n")
+    os.replace(tmp, md)
+    return {"ok": True, "backup": backup.name if backup else "", "edited_at": stamp}
+
+
 def get_note(settings: Settings, note_id: str) -> dict[str, Any]:
     """读单篇：正文 + 元信息 + 讲义（没有讲义时给空串，前端据此显示按钮）。"""
     folder = _note_folder(settings, note_id)

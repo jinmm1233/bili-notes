@@ -19,7 +19,7 @@
   }catch(e){ document.documentElement.setAttribute('data-theme','aurora'); }
 })();
 </script>
-<link rel="stylesheet" href="/static/app.css?v=20261126a">
+<link rel="stylesheet" href="/static/app.css?v=20261130a">
 <!-- 数学公式（矩阵/行列式/分式）用 KaTeX 渲染，资源随包分发，离线可用 -->
 <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
 </head>
@@ -902,6 +902,7 @@
     </div>
     <button class="btn primary small" id="btnMakeLecture" hidden>生成讲义</button>
     <div class="spacer"></div>
+    <button class="btn ghost small" id="btnImgEdit" title="调整笔记里图片的先后顺序，也可以复制或删除">编辑图片</button>
     <button class="btn ghost small" id="btnExport">导出 / 打印</button>
     <button class="btn ghost small" id="readerReveal">打开文件夹</button>
     <button class="btn ghost small" id="readerZip">下载整包</button>
@@ -916,6 +917,14 @@
 </div>
 <div class="hl-pop" id="hlPop" hidden>
   <button class="hl-act danger" id="hlRemove">取消标记</button>
+</div>
+
+<!-- 编辑图片：点一张图，浮出上移/下移/复制/删除 -->
+<div class="hl-bar img-bar" id="imgBar" hidden>
+  <button class="hl-act" data-act="up">↑ 上移</button>
+  <button class="hl-act" data-act="down">↓ 下移</button>
+  <button class="hl-act" data-act="copy">复制</button>
+  <button class="hl-act danger" data-act="del">删除</button>
 </div>
 
 <!-- 合集选集：看清楚一共多少集，按序号挑着做 -->
@@ -1083,6 +1092,6 @@
 </dialog>
 
 <script src="/static/vendor/katex/katex.min.js"></script>
-<script src="/static/app.js?v=20261126b"></script>
+<script src="/static/app.js?v=20261130a"></script>
 </body>
 </html>

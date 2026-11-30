@@ -759,6 +759,16 @@ html[data-theme="tech"] .btn.danger-solid{color:#2a0d0d}
 .hl-act:hover{background:rgba(255,255,255,.14)}
 .hl-act.danger:hover{background:var(--err)}
 .hl-dot{width:12px;height:12px;border-radius:3px;background:#ffe58f;box-shadow:inset 0 0 0 1px rgba(0,0,0,.18)}
+/* 编辑图片：正文里的本地图可点；选中后描边 + 浮出工具条 */
+.markdown.img-edit img[data-img]{
+  cursor:pointer;outline:2px dashed var(--line);outline-offset:3px;border-radius:6px;
+  transition:outline-color .12s ease,box-shadow .12s ease;
+}
+.markdown.img-edit img[data-img]:hover{outline-color:var(--brand)}
+.markdown.img-edit img[data-img].picked{
+  outline:2px solid var(--brand);box-shadow:0 0 0 4px var(--brand-soft);
+}
+.img-bar .hl-act{font-size:12.5px;padding:6px 9px}
 /* 高亮底色沿用已有的 .markdown mark.hl 规则（浅色黄、科技主题青），
    用户框选的和模型写的 ==重点== 长得一样，不必重复定义。 */
 .markdown mark.hl[data-hl]{cursor:pointer}   /* 自己标的可以点开取消，给个手型 */
@@ -1647,6 +1657,10 @@ html[data-theme="paper"] .stat .num{font-weight:600}
   .reader-title{font-size:12px}
   .reader-tab{padding:4px 9px;font-size:12px}
   .reader .note-body{padding:14px 13px 90px}
+  /* 手机上「打开文件夹」「下载整包」用不上（文件在电脑上），让出位置给编辑与导出 */
+  #readerReveal, #readerZip{display:none}
+  #btnImgEdit{font-size:0;padding:6px 9px;flex-shrink:0}
+  #btnImgEdit::before{content:"图片";font-size:12px}
 
   .row{flex-wrap:wrap}
   .stat-grid{grid-template-columns:repeat(2,1fr)}

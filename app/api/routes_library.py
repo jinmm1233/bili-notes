@@ -87,6 +87,11 @@ class HighlightsIn(BaseModel):
     items: list[dict[str, Any]] = Field(default_factory=list, max_length=1000)
 
 
+class NoteContentIn(BaseModel):
+    """手改后的整篇 Markdown（含 frontmatter）。"""
+    markdown: str = Field(min_length=1, max_length=4_000_000)
+
+
 @router.post("/collections")
 def create_collection(body: CollectionIn) -> dict[str, Any]:
     try:
@@ -176,6 +181,23 @@ def put_highlights(note_id: str, body: HighlightsIn) -> dict[str, Any]:
         raise HTTPException(404, "笔记不存在") from exc
     except RuntimeError as exc:
         raise HTTPException(500, str(exc)) from exc
+
+
+@router.put("/library/{note_id}/content")
+def put_content(note_id: str, body: NoteContentIn) -> dict[str, Any]:
+    """保存手改后的正文。
+
+    只写 notes.md：图片文件、高亮、meta.json 都不动。写前自动留一份旧稿，
+    frontmatter 里记 edited_at，重新生成时据此再留一次档。
+    """
+    try:
+        return library.save_note_content(get_settings(), note_id, body.markdown)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, "笔记不存在") from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(500, f"保存失败：{exc}") from exc
 
 
 @router.post("/library/{note_id}/lecture")

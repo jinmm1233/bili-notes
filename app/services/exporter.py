@@ -31,6 +31,25 @@ def make_frame_name(frame: Frame, index: int, suffix: str = "jpg") -> str:
     return f"frame_{fmt_ts(frame.ts).replace(':', '-')}_{index:03d}.{suffix}"
 
 
+def _backup_if_edited(md_path: Path) -> None:
+    """用户手改过的稿子，重新生成前先留档，别让手改的东西无声消失。
+
+    延迟导入避免模块级循环（library 只依赖 core，不会反向依赖 exporter）。
+    """
+    try:
+        old_text = md_path.read_text(encoding="utf-8") if md_path.is_file() else ""
+    except OSError:
+        old_text = ""
+    if not old_text:
+        return
+    from . import library as _library  # noqa: PLC0415
+
+    if _library.is_edited(old_text):
+        saved = _library.backup_note_file(md_path)
+        if saved:
+            log.info("笔记手改过，重新生成前已留档：%s", saved.name)
+
+
 def export(
     note: VideoNote,
     tree: dict[str, Any],
@@ -66,6 +85,7 @@ def export(
     # 2. 正文
     body = render_markdown(note, tree, image_map, llm_label)
     md_path = out_dir / "notes.md"
+    _backup_if_edited(md_path)          # 手改过的稿子先留档，再覆盖
     # 兜底：整篇再过一遍繁简，保证笔记里看不到繁体
     md_path.write_text(zh.to_simplified(body), encoding="utf-8", newline="\n")
 
