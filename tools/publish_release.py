@@ -244,22 +244,31 @@ def main() -> int:
         str(sum_asset["browser_download_url"]),
     ]
     matched = False
+    mismatched = False
+    local_bytes = sums.read_bytes()
     for url in candidates:
         for attempt in range(1, 3):
             try:
                 r = gh.s.get(url, headers={"Accept": "application/octet-stream"},
                              timeout=(30, 120))
                 r.raise_for_status()
-                if r.text.strip() == sums_text.strip():
+                # 按字节比：Windows 上 read_text() 会把 CRLF 归一成 LF，
+                # 和 HTTP 响应里的原样字节对不上，会误报"内容不一致"。
+                if r.content == local_bytes:
                     matched = True
                     break
+                mismatched = True
             except Exception as exc:
                 print(f"  校验文件读取重试 {attempt}：{type(exc).__name__}", flush=True)
                 time.sleep(2)
         if matched:
             break
+    if mismatched:
+        raise SystemExit("线上 SHA256SUMS.txt 内容与本地不一致")
     if not matched:
-        raise SystemExit("线上 SHA256SUMS.txt 内容与本地不一致，或两条下载路径都不通")
+        raise SystemExit(
+            "两条下载路径都没读到 SHA256SUMS.txt（资产已上传，仅校验未完成）。"
+            "代理恢复后重跑本脚本即可，已存在的资产会跳过。")
 
     # 内置更新实际用的就是这条 release/download 直链，顺便验 Range 续传。
     # 这里刻意用 urllib（和 app/core/updater.py 一致），某些代理对 requests 的
