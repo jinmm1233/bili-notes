@@ -114,6 +114,8 @@ def main() -> int:
 
     exe = DIST / f"BiliNotes-setup-{ver}.exe"
     sums = DIST / "SHA256SUMS.txt"
+    # macOS 包由 CI 产出后放进 dist，有就一起发；没有就只发 Windows，不影响老流程。
+    mac_dmgs = sorted(DIST.glob(f"BiliNotes-{ver}-macos-*.dmg"))
     # 说明正本在 docs/（进版本库），dist 里那份是发版用的同步副本
     docs_notes = ROOT / "docs" / f"release-notes-{ver}.md"
     notes_path = docs_notes if docs_notes.is_file() else DIST / f"release-notes-{ver}.md"
@@ -131,6 +133,11 @@ def main() -> int:
         raise SystemExit("Release 说明里的哈希与安装包对不上，先跑 python tools/release_assets.py")
     print(f"版本 {ver} | {exe.name} | {size / 1024 / 1024:.1f} MB")
     print(f"SHA256 {digest}（安装包 / SUMS / 说明 三者一致）")
+    for d in mac_dmgs:
+        d_digest = sha256(d)
+        if d_digest not in sums_text or d.name not in sums_text:
+            raise SystemExit(f"SHA256SUMS.txt 里没有 {d.name}，先跑 python tools/release_assets.py")
+        print(f"macOS  {d.name} | {d.stat().st_size / 1024 / 1024:.1f} MB | {d_digest[:16]}…")
 
     proxy = False if args.no_proxy else args.proxy
     gh = GitHub(repo, git_token(), proxy)
@@ -168,7 +175,7 @@ def main() -> int:
     # 2. 资产：同名且大小一致就跳过，不一致先删再传
     assets = gh.api("GET", f"{base}/{rel['id']}/assets")
     by_name = {a["name"]: a for a in assets}
-    for path in (exe, sums):
+    for path in [exe, sums, *mac_dmgs]:
         old = by_name.get(path.name)
         local_size = path.stat().st_size
         # 只认真正传完的资产：中断的上传会留下 state=starter 的占位记录，
@@ -219,6 +226,15 @@ def main() -> int:
     remote_digest = str(final_assets[exe.name].get("digest") or "")
     if remote_digest and remote_digest.lower() != f"sha256:{digest}":
         raise SystemExit(f"GitHub 侧安装包摘要不符：{remote_digest}")
+    for d in mac_dmgs:
+        asset = final_assets.get(d.name)
+        if not asset:
+            raise SystemExit(f"资产不齐：{d.name} 没传上去")
+        if int(asset["size"]) != d.stat().st_size:
+            raise SystemExit(f"{d.name} 大小与本地不一致")
+        remote = str(asset.get("digest") or "")
+        if remote and remote.lower() != f"sha256:{sha256(d)}":
+            raise SystemExit(f"{d.name} 摘要不符：{remote}")
 
     # 校验文件走两条路：API 资产端点（api.github.com）优先，浏览器直链兜底。
     # 某些代理只放行 api.github.com、对 github.com 偶发断连，这里都重试几次。

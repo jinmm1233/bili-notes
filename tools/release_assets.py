@@ -63,8 +63,14 @@ def main() -> int:
         print(f"[警告] 安装包名 {exe.name} 里没有版本号 {ver}，"
               f"确认一下是不是发错包了（iss 里的 MyAppVersion 也要一致）")
 
+    # macOS 包在 CI 上构建、名字里带架构；有就一起列进清单，
+    # 免得清单和实际资产对不上（发布脚本按这份清单逐个上传）。
+    mac_dmgs = sorted(DIST.glob(f"BiliNotes-{ver}-macos-*.dmg"))
     sums = DIST / "SHA256SUMS.txt"
-    sums.write_text(f"{digest}  {exe.name}\n", encoding="utf-8")
+    lines = [f"{digest}  {exe.name}"]
+    for d in mac_dmgs:
+        lines.append(f"{sha256(d)}  {d.name}")
+    sums.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     # 说明正文由人写，docs/ 下那份是版本库正本；重跑本脚本只同步元数据
     # （哈希、体积、安装包名），不该把产品介绍或本次更新的正文冲掉。
@@ -112,12 +118,17 @@ Windows 一键安装包，内含主程序、ffmpeg 与 VC++ 运行库。已装�
     print(f"安装包    {exe}")
     print(f"大小      {size / 1024 / 1024:.1f} MB")
     print(f"SHA256    {digest}")
+    for d in mac_dmgs:
+        print(f"macOS     {d.name}（{d.stat().st_size / 1024 / 1024:.1f} MB）"
+              f"  {sha256(d)[:16]}…")
     print(f"已生成    {sums}")
     print(f"说明正本  {docs_path}")
     print(f"已同步    {notes_path}")
-    print("\n建 Release 时：tag 填 v%s，把这两个文件拖进资产区：" % ver)
+    print("\n建 Release 时：tag 填 v%s，把这几个文件拖进资产区：" % ver)
     print(f"  1. {exe.name}")
-    print(f"  2. {sums.name}")
+    for i, d in enumerate(mac_dmgs, start=2):
+        print(f"  {i}. {d.name}")
+    print(f"  {len(mac_dmgs) + 2}. {sums.name}")
     print(f"再把 {notes_path.name} 的内容整篇贴进说明框，最后点 Publish release。")
     return 0
 

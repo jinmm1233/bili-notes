@@ -59,6 +59,25 @@
 - 配图：用真实的白板课重跑，1 张 → 6 张，抽看首尾两张确认是递进内容而非重复画面
 - 回归：library / export / highlight / ui / api / math / frames / local 等套件全部通过
 
+## macOS 版
+
+同一版本也有 macOS 包，按芯片选一个：
+
+| 芯片 | 文件 | 大小 |
+| --- | --- | --- |
+| Apple Silicon（M 系列） | `BiliNotes-0.2.15-macos-arm64.dmg` | 187.6 MB |
+| Intel | `BiliNotes-0.2.15-macos-x64.dmg` | 239.4 MB |
+
+打开 dmg，把 BiliNotes 拖进「应用程序」。这个包没有做 Apple 开发者签名和公证，第一次打开会被系统拦住：在应用图标上**右键 → 打开**，再确认一次即可，之后可以直接双击。
+
+还是打不开的话，先执行这一行再开：
+
+```bash
+xattr -dr com.apple.quarantine /Applications/BiliNotes.app
+```
+
+macOS 版首次处理视频时会自己下载 ffmpeg / ffprobe（合计约 55MB）到 `~/Library/Application Support/BiliNotes`，不需要另外装 Homebrew。
+
 ## 升级说明
 
 - 覆盖安装即可，笔记、配置、API Key、复习进度都不受影响
@@ -67,8 +86,19 @@
 
 ## 校验
 
+Windows 安装包：
+
 ```
 文件    BiliNotes-setup-0.2.15.exe
 大小    224,758,199 字节（214.3 MB）
 SHA256  34dfca4a5df21a9bb0f6e96e8eeb210d14d5786d6f6c9fe7b8f18a998a2612c6
 ```
+
+macOS 包（完整校验值见 `SHA256SUMS.txt`）：
+
+| 文件 | 大小 | SHA256 前 16 位 |
+| --- | --- | --- |
+| BiliNotes-0.2.15-macos-arm64.dmg | 196,749,496 字节（187.6 MB） | `6f48b1065570d5aa` |
+| BiliNotes-0.2.15-macos-x64.dmg | 251,076,201 字节（239.4 MB） | `eea05eb441c4456e` |
+
+`SHA256SUMS.txt` 里同时列了三个包，程序更新时按它逐个核对。
